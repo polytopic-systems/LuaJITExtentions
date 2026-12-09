@@ -44,4 +44,13 @@ for _, c in ipairs(R) do eq(sv.satisfies(c[1], c[2], c[4]), c[3], c[1] .. " in "
 eq(sv.compare_dotted("27.1", "27.0.3"), 1); eq(sv.compare_dotted("1.4.1.138", "1.4.1.138"), 0)
 eq(sv.compare_dotted("202612091200", "202612091159"), 1); eq(sv.compare_dotted("1.10", "1.9"), 1); eq(sv.compare_dotted("2", "2.0.0"), 0)
 local ok = pcall(sv.compare, "nope", "1.0.0"); eq(ok, false, "compare raises on bad input")
+
+-- sort: the fast numeric key (releases) mixed with full comparisons (pre-releases, parts past 65535), stable for equals
+local mixed = { "1.0.0", "70000.0.0", "1.0.0-rc.1", "v1.0", "0.70000.1", "1.0.0+b2", "0.9.9", "1.0.0-beta", "65535.65535.65535" }
+sv.sort(mixed)
+eq(table.concat(mixed, " "), "0.9.9 0.70000.1 1.0.0-beta 1.0.0-rc.1 1.0.0 v1.0 1.0.0+b2 65535.65535.65535 70000.0.0",
+  "sort mixes key and full comparisons, keeps equal versions in order")
+eq(sv.parse("1.02.3"), nil, "fast path still rejects leading zeros")
+eq(sv.max({ "1.0.0-rc.1", "1.0.0", "0.9.0" }), "1.0.0")
+ok = pcall(sv.sort, { "1.0.0", "junk" }); eq(ok, false, "sort raises on bad input")
 print("ok " .. n .. " tests")

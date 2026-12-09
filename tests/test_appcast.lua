@@ -116,4 +116,25 @@ else
   io.stderr:write("appcast: no real feed found, skipped\n")
 end
 fs.rm_rf(tmp)
+-- parser details: single-quoted attributes, a localized notes link before the plain one, a description holding tags,
+-- entities, and an enclosure inside the deltas not mistaken for the item's own
+do
+  local feed = [=[<rss><channel><title>T &amp; Co</title><item>
+  <title>Version 2.0</title>
+  <description><![CDATA[<p>New <b>things</b></p><enclosure url="fake"/>]]></description>
+  <sparkle:releaseNotesLink xml:lang="de">https://x/de.html</sparkle:releaseNotesLink>
+  <sparkle:releaseNotesLink>https://x/en.html</sparkle:releaseNotesLink>
+  <sparkle:version>20</sparkle:version>
+  <sparkle:deltas><enclosure url="https://x/d.delta" sparkle:deltaFrom="19" length="5"/></sparkle:deltas>
+  <enclosure url='https://x/a&amp;b.zip' length='42' sparkle:edSignature="c2ln+/=="/>
+</item></channel></rss>]=]
+  local f = appcast.parse(feed)
+  eq(f.title, "T & Co", "channel title decoded")
+  local it = f.items[1]
+  eq(it.release_notes_link, "https://x/en.html", "localized notes link skipped")
+  eq(it.description, '<p>New <b>things</b></p><enclosure url="fake"/>', "CDATA description kept as is")
+  eq(it.enclosure.url, "https://x/a&b.zip", "single-quoted attribute decoded")
+  eq(it.enclosure.length, 42); eq(it.enclosure.ed_signature, "c2ln+/==")
+  eq(#it.deltas, 1); eq(it.deltas[1].delta_from, "19"); eq(it.version, "20")
+end
 print("ok " .. n .. " tests")

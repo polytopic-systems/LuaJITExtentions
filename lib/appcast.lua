@@ -163,11 +163,22 @@ function M.feed(f)
 end
 
 -- ----------------------------------------------------------------------------------------------------- reading
+local ENTITIES = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'" }
+local function entity(kind, v)
+  if kind == "#x" then return string.char(tonumber(v, 16)) elseif kind == "#" then return string.char(tonumber(v)) end
+  return ENTITIES[v]
+end
 local function unesc(s)
-  return (s:gsub("&(#?x?)(%w+);", function(kind, v)
-    if kind == "#x" then return string.char(tonumber(v, 16)) elseif kind == "#" then return string.char(tonumber(v)) end
-    return ({ amp = "&", lt = "<", gt = ">", quot = '"', apos = "'" })[v]
-  end))
+  if not s:find("&", 1, true) then return s end
+  return (s:gsub("&(#?x?)(%w+);", entity))
+end
+
+-- The text inside an element: CDATA as is, otherwise with entities decoded.
+local function text_value(v)
+  if v == nil then return nil end
+  local cdata = v:match("^%s*<!%[CDATA%[(.*)%]%]>%s*$")
+  if cdata then return (cdata:gsub("%]%]%]%]><!%[CDATA%[>", "]]>")) end
+  return unesc(v)
 end
 
 local function text_of(body, tag)
@@ -179,10 +190,23 @@ local function text_of(body, tag)
   return unesc(v)
 end
 
+-- name="value" / name='value' pairs, scanned left to right (an unanchored pattern backtracks through every long
+-- signature and URL). Text that isn't an attribute is skipped a word at a time.
 local function parse_attrs(s)
-  local t = {}
-  for k, v in s:gmatch('([%w:_%-]+)%s*=%s*"([^"]*)"') do t[k] = unesc(v) end
-  for k, v in s:gmatch("([%w:_%-]+)%s*=%s*'([^']*)'") do t[k] = unesc(v) end
+  local t, pos = {}, 1
+  while true do
+    local _, e, k, q = s:find("^%s*([%w:_%-]+)%s*=%s*([\"'])", pos)
+    if not e then
+      local _, skip = s:find("^%s*[^%s]+", pos)
+      if not skip then break end
+      pos = skip + 1
+    else
+      local close = s:find(q, e + 1, true)
+      if not close then break end
+      t[k] = unesc(s:sub(e + 1, close - 1))
+      pos = close + 1
+    end
+  end
   return t
 end
 
@@ -195,26 +219,51 @@ local function to_enclosure(a)
   }
 end
 
+-- An item's child elements in one pass: text[name] = the inner text of the first <name> without attributes
+-- (a localized <sparkle:releaseNotesLink xml:lang="de"> is skipped, as before), elem[name] = the first element of
+-- that name, { attrs = "...", inner = "..." or nil }. An element's inside (CDATA, a description's HTML, the deltas)
+-- is jumped over, so only direct children count.
+local function children(body)
+  local text, elem = {}, {}
+  local pos = 1
+  while true do
+    local s, e, name, at = body:find("<([%w:_%-]+)([^>]*)>", pos)
+    if not s then break end
+    local inner
+    pos = e + 1
+    if at:sub(-1) == "/" then
+      at = at:sub(1, -2)
+    else
+      local cs, ce = body:find("</" .. name .. ">", e + 1, true)
+      if cs then inner, pos = body:sub(e + 1, cs - 1), ce + 1 end
+    end
+    if not elem[name] then elem[name] = { attrs = at, inner = inner } end
+    if inner and text[name] == nil and not at:find("%S") then text[name] = inner end
+  end
+  return text, elem
+end
+
 local function parse_item(x)
   local body = x:match("^%s*<item%s*>(.*)</item>%s*$") or x
-  local deltas_xml = body:match("<sparkle:deltas%s*>(.-)</sparkle:deltas>")
-  local main = body:gsub("<sparkle:deltas%s*>.-</sparkle:deltas>", ""):gsub("<description%s*>.-</description>", "")
+  local t, el = children(body)
+  local function tx(name) return text_value(t[name]) end
   local it = {
     xml = x,
-    title = text_of(body, "title"), pub_date = text_of(body, "pubDate"), link = text_of(body, "link"),
-    channel = text_of(body, "sparkle:channel"), release_notes_link = text_of(body, "sparkle:releaseNotesLink"),
-    full_release_notes_link = text_of(body, "sparkle:fullReleaseNotesLink"),
-    version = text_of(body, "sparkle:version"), short_version = text_of(body, "sparkle:shortVersionString"),
-    minimum_system_version = text_of(body, "sparkle:minimumSystemVersion"),
-    maximum_system_version = text_of(body, "sparkle:maximumSystemVersion"),
-    hardware_requirements = text_of(body, "sparkle:hardwareRequirements"),
-    minimum_update_version = text_of(body, "sparkle:minimumUpdateVersion"),
-    phased_rollout_interval = tonumber(text_of(body, "sparkle:phasedRolloutInterval")),
-    description = text_of(body, "description"),
+    title = tx("title"), pub_date = tx("pubDate"), link = tx("link"),
+    channel = tx("sparkle:channel"), release_notes_link = tx("sparkle:releaseNotesLink"),
+    full_release_notes_link = tx("sparkle:fullReleaseNotesLink"),
+    version = tx("sparkle:version"), short_version = tx("sparkle:shortVersionString"),
+    minimum_system_version = tx("sparkle:minimumSystemVersion"),
+    maximum_system_version = tx("sparkle:maximumSystemVersion"),
+    hardware_requirements = tx("sparkle:hardwareRequirements"),
+    minimum_update_version = tx("sparkle:minimumUpdateVersion"),
+    phased_rollout_interval = tonumber(tx("sparkle:phasedRolloutInterval")),
+    description = tx("description"),
   }
-  local crit = main:match("<sparkle:criticalUpdate([^>]-)/?>")
+  local deltas_xml = el["sparkle:deltas"] and el["sparkle:deltas"].inner
+  local crit = el["sparkle:criticalUpdate"] and el["sparkle:criticalUpdate"].attrs
   if crit then it.critical = parse_attrs(crit)["sparkle:version"] or true end
-  local enc = main:match("<enclosure(.-)/?>")
+  local enc = el.enclosure and el.enclosure.attrs
   if enc then
     it.enclosure = to_enclosure(parse_attrs(enc))
     -- Older feeds put the version on the enclosure.

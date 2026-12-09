@@ -35,6 +35,11 @@ end
 function M.parse(text, strict)
   if getmetatable(text) == V then return text end
   if type(text) ~= "string" then return nil, "semver: not a string" end
+  -- Fast path for a plain "1.4.0" (no leading zeros); everything else takes the full parse below.
+  local ma, mi, pa = text:match("^(%d+)%.(%d+)%.(%d+)$")
+  if ma and not ((#ma > 1 and ma:byte() == 48) or (#mi > 1 and mi:byte() == 48) or (#pa > 1 and pa:byte() == 48)) then
+    return setmetatable({ major = tonumber(ma), minor = tonumber(mi), patch = tonumber(pa), pre = {} }, V)
+  end
   local s = text:match("^%s*(.-)%s*$")
   if not strict then s = s:gsub("^[vV]", "") end
   local core, rest = s:match("^([%d%.]+)(.*)$")
@@ -74,8 +79,7 @@ end
 
 local function cmp(a, b) return a < b and -1 or (a > b and 1 or 0) end
 
-function M.compare(a, b)
-  a, b = must(a), must(b)
+local function compare_parsed(a, b)
   local c = cmp(a.major, b.major)
   if c == 0 then c = cmp(a.minor, b.minor) end
   if c == 0 then c = cmp(a.patch, b.patch) end
@@ -93,6 +97,8 @@ function M.compare(a, b)
   end
   return 0
 end
+
+function M.compare(a, b) return compare_parsed(must(a), must(b)) end
 
 function M.lt(a, b) return M.compare(a, b) < 0 end
 function M.le(a, b) return M.compare(a, b) <= 0 end
@@ -127,15 +133,38 @@ function M.bump(text, part, preid)
   return tostring(n)
 end
 
+-- Each entry is parsed once (not on every comparison); equal versions keep their order.
 function M.sort(list)
-  table.sort(list, function(a, b) return M.compare(a, b) < 0 end)
+  local n, parsed, key, order = #list, {}, {}, {}
+  for i = 1, n do
+    local v = must(list[i])
+    parsed[i], order[i] = v, i
+    -- Releases with parts under 2^16 sort by one number (exact in a double); the rest compare in full.
+    if #v.pre == 0 and v.major < 65536 and v.minor < 65536 and v.patch < 65536 then
+      key[i] = (v.major * 65536 + v.minor) * 65536 + v.patch
+    end
+  end
+  table.sort(order, function(i, j)
+    local ki, kj = key[i], key[j]
+    if ki and kj then
+      if ki ~= kj then return ki < kj end
+      return i < j
+    end
+    local c = compare_parsed(parsed[i], parsed[j])
+    if c ~= 0 then return c < 0 end
+    return i < j
+  end)
+  local sorted = {}
+  for k = 1, n do sorted[k] = list[order[k]] end
+  for k = 1, n do list[k] = sorted[k] end
   return list
 end
 
 function M.max(list)
-  local best
+  local best, bestv
   for _, x in ipairs(list) do
-    if best == nil or M.compare(x, best) > 0 then best = x end
+    local v = must(x)
+    if best == nil or compare_parsed(v, bestv) > 0 then best, bestv = x, v end
   end
   return best
 end
