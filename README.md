@@ -36,6 +36,50 @@ Run the example from the repo root:
 luajit examples/get.lua https://example.com
 ```
 
+### `hash`: SHA-256
+
+CommonCrypto on macOS (no library to load), libcrypto (OpenSSL) elsewhere.
+
+```lua
+local hash = require("hash")
+hash.sha256_hex("abc")             -- "ba7816bf..."
+hash.sha256("abc")                 -- 32 raw bytes
+hash.sha256_file("big.iso")        -- hex digest, read in 1 MB chunks
+local h = hash.sha256_new(); h:update("a"); h:update("bc"); print(h:hex())
+```
+
+### `zlib`: gzip, zlib and raw deflate
+
+Binds the system zlib (`libz`, on macOS and nearly every Linux).
+
+```lua
+local zlib = require("zlib")
+local gz = zlib.gzip(data, 9)      -- gzip file bytes (level 0-9, default 6)
+local data = zlib.gunzip(gz)       -- gzip or zlib input; concatenated gzip members are joined
+zlib.deflate(data, 6, -15)         -- window bits: 15 zlib, -15 raw deflate, 31 gzip
+zlib.inflate(raw, -15)             -- 47 detects gzip or zlib
+```
+
+### `tar`: read and write tar archives
+
+Pure Lua. Writes ustar headers and adds a PAX header when a path is too long for ustar. Owner is 0/0 with empty
+user and group names unless given. Reads ustar, PAX (`path`, `linkpath`) and GNU long names.
+
+```lua
+local tar, zlib = require("tar"), require("zlib")
+local w = tar.writer()
+w:dir("app")                                         -- mode 0755
+w:file("app/run.sh", "#!/bin/sh\n", { mode = 493, mtime = os.time() })
+w:symlink("app/latest", "run.sh")
+local tgz = zlib.gzip(w:finish())
+
+for _, e in ipairs(tar.read(zlib.gunzip(tgz))) do
+  print(e.type, e.name, e.size)                      -- e.data holds the bytes of a file
+end
+```
+
+`luajit examples/targz.lua out.tar.gz` makes a small archive with all three and reads it back.
+
 ## License
 
 MIT
