@@ -135,6 +135,23 @@ b64.decode_url(text)
 
 About 1 GB/s encoding and 300 MB/s decoding.
 
+### `jwt`: JSON Web Tokens (ES256, HS256)
+
+Signs App Store Connect / APNs style tokens. ES256 signs with the system `openssl` (LibreSSL on macOS reads a
+PKCS#8 `.p8` as is) and converts its DER signature to the raw r||s form JWS needs. A key given as a string goes
+through a 0600 temporary file, never argv. Tables are encoded with lua-cjson; JSON strings work without it.
+
+```lua
+local jwt = require("jwt")
+local now = os.time()
+local token = jwt.es256({ iss = issuer_id, iat = now, exp = now + 900, aud = "appstoreconnect-v1" },
+                        { kid = "ABC123DEFG", key_file = "~/.appstoreconnect/private_keys/AuthKey_ABC123DEFG.p8" })
+local t2 = jwt.hs256({ sub = "1" }, "secret")
+local header, claims, sig = jwt.decode(token)        -- no verification
+assert(jwt.es256_verify(token, public_pem)); assert(jwt.hs256_verify(t2, "secret"))
+print(#jwt.der_to_raw(der_sig, 32))                    -- 64
+```
+
 ### `crypto`: random bytes, hashes, HMAC and Ed25519
 
 Hashes and HMAC come from CommonCrypto on macOS and libcrypto elsewhere. Ed25519 uses libsodium if it loads, else
